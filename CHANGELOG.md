@@ -1,5 +1,29 @@
 # Changelog
 
+## v2.0.0
+
+**WoW Forever only.** TBC Classic Anniversary is no longer supported. Version 1.2.2 is the last release for Anniversary and stays available there.
+
+**Testing note:** Tried in game on WoW Forever in the open world. Skill-ups inside dungeons, where the game hides skill-up chat text from addons, have not been tried yet.
+
+**New Features:**
+
+- **Growth Direction** - The static feed can now grow upward: new lines appear above older ones, starting from the feed's position. Set Static Growth Direction to Up under Animation. Down, the old behavior, stays the default.
+- **Skill-Ups** - Skill increases can show in the feed, such as "Mining 189" or "Swords 218", with the skill's icon. More increases of the same skill update its line. Off by default; turn on Show Skill Ups under Categories.
+- **Quest Items** - Quest items now always show, even below the Notifications Min Quality setting, in their own color (pale yellow by default). Turn off Show Quest Items to hide them.
+- **Category Colors** - Money, honor, skill-ups and quest items each have their own text color. While a color picker is open, the preview shows only that kind of notification.
+- **Coin Icons** - Money amounts now show gold, silver and copper coin icons instead of g, s and c. Uncheck Coin Icons to get the letters back.
+- **New Appearances** - Looted gear whose appearance you can collect and have not collected yet gets the transmog icon. On by default; Mark New Appearances under Categories.
+- **`/sloot testskill`** - Shows sample skill-up notifications.
+
+**Changes:**
+
+- **Options Window** - A third column, Categories, holds the money, honor, skill-up, quest item and new appearance options. The window is wider and extends to the left, so the default feed position stays in view.
+
+**Bug Fixes:**
+
+- **Reset Defaults** - Now updates every option in the window, including text alignment, and keeps Scroll Distance greyed out when the default is the static feed. `/sloot reset` no longer leaves color settings linked to the defaults, where a later color change could alter the defaults themselves.
+
 ## v1.2.2
 
 **Changes:**

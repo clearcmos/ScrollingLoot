@@ -1,29 +1,16 @@
 # ScrollingLoot
 
-**ScrollingLoot** shows each item, money and honor pickup as a short notification with its icon, in a feed you can place anywhere on screen, so you do not have to read the chat log to see what you picked up.
+**ScrollingLoot** shows each item, money, honor and skill-up as a short notification with its icon, in a feed you can place anywhere on screen, so you do not have to read the chat log to see what you picked up.
 
-Built for **TBC Classic Anniversary** and **WoW Forever**.
+Built for **WoW Forever**.
 
-On Anniversary, the newer changes (Fast Loot fixes, hover to pause, repeats
-adding up, static lines sliding into place) have local tests but haven't been
-tried in game yet.
+TBC Classic Anniversary is no longer supported. Version 1.2.2 is the last release for Anniversary and stays available there.
 
-### WoW Forever
+**Not yet tested in group dungeons, raids or battlegrounds.** ScrollingLoot works in the open world, solo or in a group, and in solo dungeons. Skill-ups inside dungeons, where the game hides skill-up chat text from addons, have not been tried yet.
 
-**Not yet tested in group dungeons, raids or battlegrounds.** The same download
-loads on Forever and works in the open world, solo or in a group, and in solo
-dungeons. Differences from Anniversary:
-
-- Defaults to a compact, static feed with smaller icons and text and a dark
-  background. Every setting can still be changed.
-- Pickups are also read from the loot window, so they still appear where the
-  game hides loot chat text from addons. Each pickup is shown once.
-- Fast Loot (off by default) uses Forever's own bind-on-pickup prompt instead of
-  the custom dialog.
-- The options window is the same as on Anniversary. The game's Options > AddOns >
-  Scrolling Loot entry has a button that opens it.
-- Forever's own loot toasts are unchanged. If they overlap with the feed, turn off
-  the game's Show Item Toasts setting.
+- Pickups are also read from the loot window, so they still appear where the game hides loot chat text from addons. Each pickup is shown once.
+- Forever's own loot toasts are unchanged. If they overlap with the feed, turn off the game's Show Item Toasts setting.
+- The game's Options > AddOns > Scrolling Loot entry has a button that opens the options window.
 
 ![Options - Drag Frame](https://github.com/clearcmos/ScrollingLoot/blob/main/assets/image1.png?raw=true)
 
@@ -31,29 +18,32 @@ dungeons. Differences from Anniversary:
 
 ## Features
 
-- **Floating notifications** - Items scroll upward (or fade in place with Static Mode, where the lines below slide up as one expires), positionable anywhere on screen
+- **Floating notifications** - A compact static feed by default, where lines fade in place and the others slide over as one expires; or lines that scroll upward. Positionable anywhere on screen
+- **Growth direction** - In the static feed, new lines appear below older ones (down) or above them (up), so the feed can grow upward from the bottom of the screen
 - **Item icons** - Each notification includes the item's icon for quick recognition
-- **Quality colors** - Text is colored by item rarity (grey → white → green → blue → purple → orange)
+- **Quality colors** - Text is colored by item rarity (grey, white, green, blue, purple, orange)
 - **Stack counts** - Shows quantity for multi-item loots (e.g., "Wool Cloth x5")
 - **Repeats add up** - Looting the same item again while its line is on screen adds to that line instead of opening a new one; gold and honor add up the same way
 - **No lost lines** - When the feed is full, new pickups wait and appear as older lines expire, instead of pushing the oldest line out
-- **Money notifications** - Gold, silver, and copper pickups display with appropriate coin icons
-- **Honor notifications** - Honor point gains display with faction-appropriate PvP icons (Horde/Alliance) and customizable text color
-- **Fast Loot mode** - Takes every item at once and hides the loot window (hold SHIFT to show it). The window still opens when your bags are full and there is an item to take, or when items are left for the master looter
-- **BoP confirmation (Anniversary)** - With Fast Loot on, a Bind-on-Pickup dialog shows the item's icon and name
-- **Drag-to-position** - Drag the preview areas to place the notifications and, on Anniversary, the BoP dialog
-- **Live preview** - Sample notifications show while the options window is open, so changes are visible as you make them
+- **Money notifications** - Gold, silver and copper pickups, with coin icons in the amount (or g, s and c) and a text color you choose
+- **Honor notifications** - Honor point gains with faction PvP icons (Horde/Alliance) and a text color you choose
+- **Skill-ups** - Optional (off by default): skill increases such as "Mining 189" or "Swords 218", with the skill's icon and a text color you choose. More increases of the same skill update its line
+- **Quest items** - Quest items always show, whatever the minimum quality, in a text color you choose; or turn them off
+- **New appearances** - Looted gear whose appearance you can collect and have not collected yet gets the transmog icon
+- **Fast Loot mode** - Takes every item at once and hides the loot window (hold SHIFT to show it). The window still opens when your bags are full and there is an item to take, or when items are left for the master looter. Bind-on-pickup items use the game's own prompt
+- **Drag-to-position** - Drag the preview area to place the notifications
+- **Live preview** - Sample notifications show while the options window is open, so changes are visible as you make them. While a color picker is open, only that kind of notification is shown
 - **Quality filter** - Hide low-quality items to reduce clutter
-- **Optional background** - Add a subtle dark background behind text for better visibility
+- **Optional background** - A dark background behind the text (on by default)
 - **Glow effect** - Optional glowing highlight around item icons based on quality threshold
 - **Hover to pause** - Hovering a notification pauses the feed and shows the item's tooltip; clicks pass through to the game world
-- **Settings** - Icon size, font size, scroll speed, fade timing, and more
+- **Settings** - Icon size, font size, display duration, fade timing, and more
 
 ---
 
 ## Usage
 
-Type `/sloot` to open the options panel. Blue highlighted areas appear over the preview elements; drag them to set where the loot notifications (and, on Anniversary, the BoP confirmation dialog) appear.
+Type `/sloot` to open the options panel. A blue highlighted area appears over the sample notifications; drag it to set where the notifications appear.
 
 ### Slash Commands
 
@@ -61,6 +51,7 @@ Type `/sloot` to open the options panel. Blue highlighted areas appear over the 
 - `/sloot test` - Show test notifications
 - `/sloot testmoney` - Show test money notifications
 - `/sloot testhonor` - Show test honor notifications
+- `/sloot testskill` - Show test skill-up notifications
 - `/sloot help` - List the commands
 - `/sloot on` - Enable addon
 - `/sloot off` - Disable addon
@@ -70,12 +61,10 @@ Type `/sloot` to open the options panel. Blue highlighted areas appear over the 
 
 ## Configuration Options
 
-**General**
+**General Settings**
 - Enable/Disable addon
 - Show stack counts
 - Show background behind text
-- Show money pickups (gold/silver/copper with coin icons)
-- Show honor points (with faction PvP icons and customizable color)
 - Fast Loot (hide window) - auto-loot and hide loot window; hold SHIFT to show normally
 - Background opacity
 - Glow effect toggle
@@ -89,11 +78,19 @@ Type `/sloot` to open the options panel. Blue highlighted areas appear over the 
 - Text alignment (Left, Center, Right)
 
 **Animation**
-- Static Mode (items fade in place without scrolling)
+- Static Mode (items fade in place without scrolling; on by default)
+- Static growth direction (Down or Up; Static Mode only)
 - Display duration (how long messages stay visible)
 - Fade start time
 - Scroll distance (disabled in Static Mode)
 - Hover to pause + tooltip (on by default)
+
+**Categories**
+- Show money pickups, money text color, coin icons (on by default)
+- Show honor points, honor text color
+- Show skill-ups (off by default), skill-up text color
+- Show quest items (on by default), quest item text color
+- Mark new appearances (on by default)
 
 **Position**
 - Drag the preview area to set the position

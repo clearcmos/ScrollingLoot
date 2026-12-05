@@ -268,6 +268,58 @@ function Compat.StartLootWindowSource(itemEmitter, moneyEmitter)
 end
 
 -- ============================================================================
+-- New appearances
+-- A looted armor or weapon piece is marked when it carries an appearance this
+-- character can collect and had not collected before the pickup. The game
+-- collects a soulbound piece as it arrives, which can be before its loot line
+-- is drawn, so appearances it has just collected are remembered for a while.
+-- ============================================================================
+
+local NEW_APPEARANCE_WINDOW = 10  -- seconds a just-collected appearance still counts as new
+local newSources = {}             -- [sourceID] = when the game collected a new appearance from it
+
+-- True when no source of this source's appearance, other than this one, is collected
+local function OnlyCollectedSource(sourceID)
+    local T = C_TransmogCollection
+    local info = T.GetAppearanceInfoBySource(sourceID)
+    if not info then return false end
+    for _, other in ipairs(T.GetAllAppearanceSources(info.appearanceID) or {}) do
+        if other ~= sourceID then
+            local otherInfo = T.GetSourceInfo(other)
+            if otherInfo and otherInfo.isCollected then return false end
+        end
+    end
+    return true
+end
+
+function Compat.IsNewAppearance(link)
+    local T = C_TransmogCollection
+    if not (T and T.GetItemInfo) or not Compat.Accessible(link) or type(link) ~= "string" then
+        return false
+    end
+    local _, sourceID = T.GetItemInfo(link)
+    if not sourceID or not Compat.Accessible(sourceID) then return false end
+    local collectedAt = newSources[sourceID]
+    if collectedAt and GetTime() - collectedAt <= NEW_APPEARANCE_WINDOW then return true end
+    local info = T.GetAppearanceInfoBySource(sourceID)
+    if not info or info.appearanceIsCollected then return false end
+    local _, canCollect = T.PlayerCanCollectSource(sourceID)
+    return canCollect and true or false
+end
+
+local transmogFrame = CreateFrame("Frame")
+transmogFrame:RegisterEvent("TRANSMOG_COLLECTION_SOURCE_ADDED")
+transmogFrame:SetScript("OnEvent", function(_, _, sourceID)
+    if not (C_TransmogCollection and sourceID and Compat.Accessible(sourceID)) then return end
+    if not OnlyCollectedSource(sourceID) then return end
+    local now = GetTime()
+    for id, collectedAt in pairs(newSources) do
+        if now - collectedAt > NEW_APPEARANCE_WINDOW then newSources[id] = nil end
+    end
+    newSources[sourceID] = now
+end)
+
+-- ============================================================================
 -- Settings launcher
 -- Options use ScrollingLoot's own window, which shows a live sample feed and a
 -- draggable position area. The game's settings panel (920x724, centered) would

@@ -26,10 +26,18 @@ local DEFAULT_SETTINGS = {
     glowEnabled = false,        -- Enable glow effect on loot notifications
     glowMinQuality = 0,         -- Minimum quality for glow (0 = all)
     showMoney = true,           -- Show money pickups (gold, silver, copper)
+    moneyColor = { r = 1.0, g = 0.82, b = 0.0 },     -- Money text color (default gold)
+    coinIcons = true,           -- Money amounts with coin icons instead of g/s/c
     showHonor = true,           -- Show honor points gained
     honorColor = { r = 0.8, g = 0.2, b = 1.0 },  -- Honor text color (default purple)
+    showSkillUps = false,       -- Show skill increases (Mining 189, Swords 218)
+    skillColor = { r = 0.5, g = 0.6, b = 1.0 },      -- Skill-up text color (default light blue)
+    showQuestItems = true,      -- Quest items always show, whatever the minimum quality, in their own color
+    questItemColor = { r = 1.0, g = 0.93, b = 0.5 }, -- Quest item text color (default pale yellow)
+    growDirection = "down",     -- Static mode: "down" puts new lines below older ones, "up" above
     textAlign = "left",         -- Text alignment: "left", "center", or "right"
     hoverTooltips = true,       -- Hovering a notification pauses the feed and shows its item tooltip
+    showNewAppearances = true,  -- Forever: mark looted gear whose appearance is not collected yet
 };
 
 if Compat.ConfigureDefaults then Compat.ConfigureDefaults(DEFAULT_SETTINGS); end
@@ -84,8 +92,12 @@ local livePreviewActive = false;
 local livePreviewTimer = 0;
 local LIVE_PREVIEW_INTERVAL = 1.5; -- Spawn new preview every 1.5 seconds
 
--- Track when honor color picker is active (for preview filtering)
-local honorColorPickerActive = false;
+-- The kind of line whose color picker is open ("money", "honor", "skill" or
+-- "quest"); the live preview then shows only that kind
+local colorPickerKind = nil;
+
+-- Forever can hide some values from addons; Anniversary never does
+local Accessible = Compat.Accessible or function() return true; end;
 
 
 -- Draggable preview area frame
@@ -292,6 +304,11 @@ local function GetQualityColor(quality)
     return color.r, color.g, color.b;
 end
 
+-- Static mode stacking direction: -1 puts new lines below older ones, 1 above
+local function GrowSign()
+    return db.growDirection == "up" and 1 or -1;
+end
+
 -- Calculate position based on scroll progress
 -- Uses current db offset so messages follow when dragging the preview area
 local function CalculatePosition(frame)
@@ -402,10 +419,15 @@ local function GetMoneyIcon(copper)
     end
 end
 
--- Money color (golden/yellow)
-local MONEY_COLOR = { r = 1.0, g = 0.82, b = 0.0 };
+-- Money, honor, skill-up and quest item colors are configurable (db.moneyColor and so on)
 
--- Honor color is now configurable via db.honorColor
+-- Coin icons for money amounts, the game's own GOLD_AMOUNT_TEXTURE format (same in both games)
+local COIN_TEXTURES = {
+    "%d|TInterface\\MoneyFrame\\UI-GoldIcon:%d:%d:2:0|t",
+    "%d|TInterface\\MoneyFrame\\UI-SilverIcon:%d:%d:2:0|t",
+    "%d|TInterface\\MoneyFrame\\UI-CopperIcon:%d:%d:2:0|t",
+};
+local COIN_LETTERS = { "g", "s", "c" };
 
 -- Track previous money for delta calculation
 local previousMoney = nil;
@@ -437,24 +459,139 @@ local function ParseMoneyFromText(message)
     return total > 0 and total or nil;
 end
 
--- Format money amount into readable string (e.g., "1g 50s 25c")
+-- Format money amount into readable string ("1g 50s 25c", or with coin icons)
 local function FormatMoneyText(copper)
     local gold = floor(copper / COPPER_PER_GOLD);
     local silver = floor((copper - (gold * COPPER_PER_GOLD)) / COPPER_PER_SILVER);
     local copperLeft = copper % COPPER_PER_SILVER;
 
     local parts = {};
-    if gold > 0 then
-        tinsert(parts, gold .. "g");
-    end
-    if silver > 0 then
-        tinsert(parts, silver .. "s");
-    end
-    if copperLeft > 0 or #parts == 0 then
-        tinsert(parts, copperLeft .. "c");
+    for i, amount in ipairs({ gold, silver, copperLeft }) do
+        -- Zero amounts are left out; copper shows when nothing else does
+        if amount > 0 or (i == 3 and #parts == 0) then
+            if db.coinIcons then
+                tinsert(parts, format(COIN_TEXTURES[i], amount, db.fontSize, db.fontSize));
+            else
+                tinsert(parts, amount .. COIN_LETTERS[i]);
+            end
+        end
     end
 
     return table.concat(parts, " ");
+end
+
+--------------------------------------------------------------------------------
+-- Quest Items and Skill-Ups
+--------------------------------------------------------------------------------
+
+local QUEST_ITEM_CLASS = Enum and Enum.ItemClass and Enum.ItemClass.Questitem or 12;
+local QUEST_BINDS = {
+    [Enum and Enum.ItemBind and Enum.ItemBind.Quest or 4] = true,
+};
+if Enum and Enum.ItemBind and Enum.ItemBind.QuestMulti then  -- Anniversary only
+    QUEST_BINDS[Enum.ItemBind.QuestMulti] = true;
+end
+
+-- True for a quest item: the Quest item class, or a quest binding
+local function IsQuestItem(itemLink)
+    if type(itemLink) ~= "string" then return false; end
+    local getInstant = C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant;
+    if getInstant then
+        local ok, _, _, _, _, _, classID = pcall(getInstant, itemLink);
+        if ok and Accessible(classID) and classID == QUEST_ITEM_CLASS then return true; end
+    end
+    local getInfo = C_Item and C_Item.GetItemInfo or GetItemInfo;
+    if getInfo then
+        local ok, bindType = pcall(function() return (select(14, getInfo(itemLink))); end);
+        if ok and Accessible(bindType) and bindType and QUEST_BINDS[bindType] then return true; end
+    end
+    return false;
+end
+
+-- Skill icons by skill line ID, from the client's SkillLine data (professions)
+-- and its weapon skill spells (weapon skills, whose skill lines have no icon).
+-- Every file ID was checked to exist in the Forever client (build 71309).
+local SKILL_ICONS = {
+    [43] = 132223, [44] = 132392, [45] = 135493, [46] = 135610, [54] = 133476,
+    [55] = 132223, [95] = 132279, [136] = 135145, [160] = 133479, [162] = 132154,
+    [172] = 132395, [173] = 132321, [176] = 135426, [226] = 135530, [228] = 132317,
+    [229] = 135129, [473] = 132938, [3014] = 132276,
+    [40] = 136242, [129] = 135966, [164] = 136241, [165] = 136247, [171] = 136240,
+    [182] = 136246, [185] = 133971, [186] = 136248, [197] = 136249, [202] = 136243,
+    [333] = 136244, [356] = 136245, [393] = 134366, [633] = 136058,
+    [755] = "Interface\\Icons\\INV_Misc_Gem_02",  -- Jewelcrafting (Anniversary)
+    -- Forever's profession child lines
+    [2937] = 136240, [2938] = 136241, [2939] = 133971, [2940] = 136244, [2941] = 136243,
+    [2942] = 135966, [2943] = 136245, [2944] = 136246, [2945] = 136247, [2946] = 136248,
+    [2947] = 134366, [2948] = 136249, [2988] = 132273,
+};
+-- Anniversary's skill list gives names only; English names find their icon
+local SKILL_ID_BY_NAME = {
+    ["Swords"] = 43, ["Axes"] = 44, ["Bows"] = 45, ["Guns"] = 46, ["Maces"] = 54,
+    ["Two-Handed Swords"] = 55, ["Defense"] = 95, ["Staves"] = 136, ["Two-Handed Maces"] = 160,
+    ["Unarmed"] = 162, ["Two-Handed Axes"] = 172, ["Daggers"] = 173, ["Thrown"] = 176,
+    ["Crossbows"] = 226, ["Wands"] = 228, ["Polearms"] = 229, ["Fist Weapons"] = 473,
+    ["Feral Combat"] = 3014, ["Poisons"] = 40, ["First Aid"] = 129, ["Blacksmithing"] = 164,
+    ["Leatherworking"] = 165, ["Alchemy"] = 171, ["Herbalism"] = 182, ["Cooking"] = 185,
+    ["Mining"] = 186, ["Tailoring"] = 197, ["Engineering"] = 202, ["Enchanting"] = 333,
+    ["Fishing"] = 356, ["Skinning"] = 393, ["Lockpicking"] = 633, ["Jewelcrafting"] = 755,
+};
+local DEFAULT_SKILL_ICON = 136235;  -- the game's own icon for skill lines without one
+
+local skillRanks = {};  -- [skill name] = rank last seen, while skill-ups are shown
+local skillIDs = {};    -- [skill name] = skill line ID, where the game lists it (Forever)
+
+local function SkillIcon(name, skillID)
+    local id = skillID or skillIDs[name] or SKILL_ID_BY_NAME[name];
+    return SKILL_ICONS[id] or DEFAULT_SKILL_ICON;
+end
+
+-- Calls fn(name, rank, skillID) for each skill the character's skill list shows.
+-- Skills under a header collapsed in the Skills window are not listed.
+local function ForEachSkillLine(fn)
+    if C_SkillInfo and C_SkillInfo.GetNumSkillLines and C_SkillInfo.GetSkillLineInfo then
+        for index = 1, C_SkillInfo.GetNumSkillLines() or 0 do
+            local info = C_SkillInfo.GetSkillLineInfo(index);
+            if type(info) == "table" and Accessible(info.name) and Accessible(info.rank)
+                and not info.isHeader and type(info.name) == "string" and type(info.rank) == "number" then
+                fn(info.name, info.rank, info.skillID);
+            end
+        end
+    elseif GetNumSkillLines and GetSkillLineInfo then
+        for index = 1, GetNumSkillLines() or 0 do
+            local name, isHeader, _, rank = GetSkillLineInfo(index);
+            if not isHeader and type(name) == "string" and type(rank) == "number" then
+                fn(name, rank);
+            end
+        end
+    end
+end
+
+-- A Lua pattern for a localized message template, and the kinds ("s" or "d")
+-- of its captures in the order they appear
+local function TemplatePattern(template)
+    local kinds = {};
+    local pattern = gsub(template, "%%%d*%$?([sd])", function(kind)
+        kinds[#kinds + 1] = kind;
+        return kind == "s" and "\001" or "\002";
+    end);
+    pattern = gsub(pattern, "([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1");
+    pattern = gsub(pattern, "\001", "(.+)");
+    pattern = gsub(pattern, "\002", "(%%d+)");
+    return "^" .. pattern .. "$", kinds;
+end
+
+-- "Your skill in %s has increased to %d."
+local SKILL_UP_PATTERN, SKILL_UP_KINDS = TemplatePattern(
+    type(SKILL_RANK_UP) == "string" and SKILL_RANK_UP or "Your skill in %s has increased to %d.");
+
+-- Skill name and new rank from a skill-up chat message, or nil
+local function ParseSkillUp(message)
+    if type(message) ~= "string" then return nil; end
+    local first, second = strmatch(message, SKILL_UP_PATTERN);
+    if not first then return nil; end
+    if SKILL_UP_KINDS[1] == "d" then first, second = second, first; end
+    return first, tonumber(second);
 end
 
 --------------------------------------------------------------------------------
@@ -477,14 +614,25 @@ local function ApplyMessage(frame, msg)
     local textGap = 4;
     if msg.kind == "money" then
         icon, text = GetMoneyIcon(msg.amount), FormatMoneyText(msg.amount);
-        r, g, b = MONEY_COLOR.r, MONEY_COLOR.g, MONEY_COLOR.b;
+        r, g, b = db.moneyColor.r, db.moneyColor.g, db.moneyColor.b;
     elseif msg.kind == "honor" then
         icon, text = GetHonorIcon(), "+" .. msg.amount .. " Honor";
         r, g, b = db.honorColor.r, db.honorColor.g, db.honorColor.b;
+    elseif msg.kind == "skill" then
+        text = format("%s %d", msg.name, msg.amount);
+        r, g, b = db.skillColor.r, db.skillColor.g, db.skillColor.b;
     else
-        r, g, b = GetQualityColor(msg.quality);
+        if msg.quest then
+            r, g, b = db.questItemColor.r, db.questItemColor.g, db.questItemColor.b;
+        else
+            r, g, b = GetQualityColor(msg.quality);
+        end
         if db.showQuantity and msg.amount > 1 then
             text = format("%s x%d", msg.name, msg.amount);
+        end
+        -- The game's transmog icon after gear with an appearance not collected yet
+        if msg.newLook and db.showNewAppearances then
+            text = format("%s |A:lootroll-icon-transmog:%d:%d|a", text, db.fontSize, db.fontSize);
         end
         if db.glowEnabled and msg.quality >= db.glowMinQuality then
             textGap = 12; -- Extra space for glow
@@ -551,12 +699,18 @@ local function PlaceNewMessage(frame)
     local stackSpacing = StackSpacing();
 
     frame.stackOffsetY = 0;
-    -- Static lines keep arrival order: a new one goes below the lowest line,
-    -- and OnUpdate slides each line up into its place as older lines expire
-    if db.staticMode then frame.stackOffsetY = -#activeMessages * stackSpacing; end
+    -- Static lines keep arrival order: a new one goes past the newest line (below
+    -- it, or above it when the feed grows up), and OnUpdate slides each line
+    -- into its place as older lines expire
+    local grow = GrowSign();
+    if db.staticMode then frame.stackOffsetY = grow * #activeMessages * stackSpacing; end
     for _, existingFrame in ipairs(activeMessages) do
         if db.staticMode then
-            frame.stackOffsetY = min(frame.stackOffsetY, existingFrame.stackOffsetY - stackSpacing);
+            if grow > 0 then
+                frame.stackOffsetY = max(frame.stackOffsetY, existingFrame.stackOffsetY + stackSpacing);
+            else
+                frame.stackOffsetY = min(frame.stackOffsetY, existingFrame.stackOffsetY - stackSpacing);
+            end
         end
         local existingY = existingFrame.stackOffsetY;
         if not db.staticMode then
@@ -591,7 +745,13 @@ local function ShowMessage(msg)
             local line = frame.msg;
             -- A scrolling line takes more only until it starts to fade; a static one always
             if line and line.key == msg.key and (db.staticMode or frame.scrollTime < FadeStart()) then
-                line.amount = line.amount + msg.amount;
+                -- A skill line shows the newest rank; other lines add up
+                if msg.kind == "skill" then
+                    line.amount = max(line.amount, msg.amount);
+                else
+                    line.amount = line.amount + msg.amount;
+                end
+                if msg.newLook then line.newLook = true; end
                 if msg.itemLink then frame.itemLink = msg.itemLink; end
                 ApplyMessage(frame, line);
                 -- Static lines restart their time on screen without fading in again
@@ -604,7 +764,12 @@ local function ShowMessage(msg)
         end
         for _, queued in ipairs(overflowQueue) do
             if queued.key == msg.key then
-                queued.amount = queued.amount + msg.amount;
+                if msg.kind == "skill" then
+                    queued.amount = max(queued.amount, msg.amount);
+                else
+                    queued.amount = queued.amount + msg.amount;
+                end
+                if msg.newLook then queued.newLook = true; end
                 return;
             end
         end
@@ -632,15 +797,27 @@ local function DrainQueue()
 end
 
 -- Add a loot message to display (internal, skips enabled check for preview)
-local function AddLootMessageInternal(itemName, itemIcon, itemQuality, quantity, isPreview, itemLink)
+-- questItem marks previews and test lines, which have no link; a real pickup is
+-- checked from its link. Quest items skip the minimum quality, unless turned off.
+local function AddLootMessageInternal(itemName, itemIcon, itemQuality, quantity, isPreview, itemLink, newLook, questItem)
     if not isPreview and not db.enabled then return; end
-    if not isPreview and itemQuality < db.minQuality then return; end
+    if not isPreview and itemLink then questItem = IsQuestItem(itemLink); end
+    if questItem and not isPreview then
+        if not db.showQuestItems then return; end
+    elseif not isPreview and itemQuality < db.minQuality then
+        return;
+    end
     local key;
     if not isPreview then
         key = "item:" .. ((itemLink and strmatch(itemLink, "|H(item:[^|]+)|h")) or itemName);
     end
+    -- Checked now: the game may collect a soulbound piece's appearance soon after
+    if itemLink and db.showNewAppearances and Compat.IsNewAppearance then
+        newLook = Compat.IsNewAppearance(itemLink);
+    end
     ShowMessage({ kind = "item", key = key, amount = quantity or 1, name = itemName, icon = itemIcon,
-        quality = itemQuality, itemLink = itemLink, isPreview = isPreview });
+        quality = itemQuality, itemLink = itemLink, isPreview = isPreview, newLook = newLook or nil,
+        quest = questItem or nil });
 end
 
 -- Add a loot message to display (public API)
@@ -666,6 +843,51 @@ local function AddHonorMessage(honorAmount, isPreview)
         isPreview = isPreview });
 end
 
+-- Add a skill-up notification; repeats of one skill update its line to the newest rank
+local function AddSkillMessage(skillName, rank, skillID, isPreview)
+    if not isPreview and not (db.enabled and db.showSkillUps) then return; end
+    ShowMessage({ kind = "skill", key = (not isPreview) and ("skill:" .. skillName) or nil, amount = rank,
+        name = skillName, icon = SkillIcon(skillName, skillID), isPreview = isPreview });
+end
+
+-- Skill-ups come from two sources that guard each other against doubles: the
+-- chat message, which Forever can hide from addons, and a rise in a skill's rank
+-- in the skill list, which misses skills under a collapsed header. Whichever
+-- comes first shows the skill-up and records the rank, so the other finds no rise.
+local function ScanSkillLines(announce)
+    local seen, ids, count = {}, {}, 0;
+    ForEachSkillLine(function(skillName, rank, skillID)
+        count = count + 1;
+        local before = skillRanks[skillName];
+        if announce and before and rank > before then
+            AddSkillMessage(skillName, rank, skillID);
+        end
+        seen[skillName] = rank;
+        ids[skillName] = skillID;
+    end);
+    -- Skills no longer listed are dropped, so expanding a header later never
+    -- announces a rise that already happened; an empty list changes nothing
+    if count > 0 then
+        skillRanks, skillIDs = seen, ids;
+    end
+end
+
+local function OnSkillUpChat(message)
+    local skillName, rank = ParseSkillUp(message);
+    if not skillName or not rank then return; end
+    local before = skillRanks[skillName];
+    if before and rank <= before then return; end
+    skillRanks[skillName] = rank;
+    AddSkillMessage(skillName, rank, skillIDs[skillName]);
+end
+
+-- Start or stop following skill ranks (on at login and when the option is turned on)
+local function ResetSkillTracking()
+    wipe(skillRanks);
+    wipe(skillIDs);
+    if db.showSkillUps then ScanSkillLines(false); end
+end
+
 -- Parse honor amount from chat message
 local function ParseHonorMessage(message)
     if not message then return nil; end
@@ -688,26 +910,38 @@ end
 
 -- Add a preview message (always shows regardless of enabled state)
 local function AddPreviewMessage()
-    -- If honor color picker is open, only show honor previews
-    if honorColorPickerActive then
-        local honorAmounts = {15, 25, 50, 100, 200};
-        AddHonorMessage(honorAmounts[math.random(1, #honorAmounts)], true);
-        return;
+    -- While a color picker is open, only that kind of line is shown
+    local kind = colorPickerKind;
+    if not kind then
+        -- Weight towards items but show the other kinds that are turned on
+        local roll = math.random(1, 10);
+        if roll <= 2 and db.showMoney then
+            kind = "money";
+        elseif roll <= 4 and db.showHonor then
+            kind = "honor";
+        elseif roll == 5 and db.showSkillUps then
+            kind = "skill";
+        elseif roll == 6 and db.showQuestItems then
+            kind = "quest";
+        end
     end
 
-    -- Randomly decide what type of preview to show
-    -- Weight towards items but occasionally show money/honor when enabled
-    local previewType = math.random(1, 10);
-
-    if previewType <= 2 and db.showMoney then
-        -- Show money preview (20% chance when enabled)
+    if kind == "money" then
         local moneyAmounts = {12345, 5000, 250, 50000, 100};
         AddMoneyMessage(moneyAmounts[math.random(1, #moneyAmounts)], true);
         return;
-    elseif previewType <= 4 and db.showHonor then
-        -- Show honor preview (20% chance when enabled)
+    elseif kind == "honor" then
         local honorAmounts = {15, 25, 50, 100, 200};
         AddHonorMessage(honorAmounts[math.random(1, #honorAmounts)], true);
+        return;
+    elseif kind == "skill" then
+        local skills = { { "Swords", 218, 43 }, { "Mining", 189, 186 }, { "Skinning", 228, 393 } };
+        local skill = skills[math.random(1, #skills)];
+        AddSkillMessage(skill[1], skill[2], skill[3], true);
+        return;
+    elseif kind == "quest" then
+        AddLootMessageInternal("[Preview Quest Item]", "Interface\\Icons\\INV_Misc_Note_01", 1, 1, true,
+            nil, nil, true);
         return;
     end
 
@@ -730,7 +964,9 @@ local function AddPreviewMessage()
     };
 
     local idx = math.random(1, #icons);
-    AddLootMessageInternal(names[idx], icons[idx], quality, 1, true);
+    -- The sword and helm icons show the new appearance mark where the game has one
+    local newLook = Compat.IsNewAppearance and (idx == 3 or idx == 4);
+    AddLootMessageInternal(names[idx], icons[idx], quality, 1, true, nil, newLook);
 end
 
 -- OnUpdate handler for animation
@@ -756,6 +992,7 @@ local function OnUpdate(self, elapsed)
     if #activeMessages == 0 and not overflowQueue[1] then return; end
 
     local spacing = db.staticMode and StackSpacing();
+    local grow = GrowSign();
     local i = 1;
     while i <= #activeMessages do
         local frame = activeMessages[i];
@@ -768,7 +1005,7 @@ local function OnUpdate(self, elapsed)
         else
             -- Static mode: slide toward this line's place in arrival order
             if spacing then
-                local target = -(i - 1) * spacing;
+                local target = grow * (i - 1) * spacing;
                 local offset = frame.stackOffsetY;
                 if offset ~= target then
                     offset = offset + (target - offset) * min(1, elapsed * STATIC_SLIDE_RATE);
@@ -948,7 +1185,19 @@ local function UpdatePreviewAreaPosition()
 
     local frameWidth = 380;
 
-    if db.staticMode then
+    if db.staticMode and GrowSign() > 0 then
+        -- Static mode growing up: items spawn at y and stack UPWARD
+        -- Anchor from the bottom so the frame extends upward to contain all items
+        PreviewAreaFrame:SetSize(frameWidth, 150);
+        PreviewAreaFrame:ClearAllPoints();
+        if db.textAlign == "center" then
+            PreviewAreaFrame:SetPoint("BOTTOM", UIParent, "BOTTOMLEFT", x, y - 30);
+        elseif db.textAlign == "right" then
+            PreviewAreaFrame:SetPoint("BOTTOMRIGHT", UIParent, "BOTTOMLEFT", x + 25, y - 30);
+        else
+            PreviewAreaFrame:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", x - 25, y - 30);
+        end
+    elseif db.staticMode then
         -- Static mode: items spawn at y and stack DOWNWARD (negative Y)
         -- Anchor from TOPLEFT so frame extends downward to contain all items
         local staticHeight = 150; -- Enough for ~4 stacked items + padding for glow/background
@@ -1456,6 +1705,20 @@ end
 
 local OptionsFrame;
 
+-- Put every setting back to its default (tables such as colors are copied)
+local function ResetSettings()
+    for key, value in pairs(DEFAULT_SETTINGS) do
+        if type(value) == "table" then
+            db[key] = {};
+            for k, v in pairs(value) do
+                db[key][k] = v;
+            end
+        else
+            db[key] = value;
+        end
+    end
+end
+
 -- Backdrop templates
 local FrameBackdrop = {
     bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
@@ -1688,11 +1951,6 @@ local function CreateColorSwatch(parent, label, width)
 
     -- Click handler to open color picker
     swatch:SetScript("OnClick", function()
-        -- Notify that color picker is opening (for preview filtering)
-        if container.OnPickerOpened then
-            container:OnPickerOpened();
-        end
-
         local info = {
             r = container.r,
             g = container.g,
@@ -1714,6 +1972,12 @@ local function CreateColorSwatch(parent, label, width)
             hasOpacity = false,
         };
         ColorPickerFrame:SetupColorPickerAndShow(info);
+
+        -- Notify that the color picker is open (for preview filtering). After the
+        -- setup, so a picker switching from another swatch keeps this one's kind.
+        if container.OnPickerOpened then
+            container:OnPickerOpened();
+        end
 
         -- Hook the OnHide once to detect when picker closes
         if not onHideHooked then
@@ -1846,6 +2110,7 @@ local function CreateDropdown(parent, label, options, width)
     end);
 
     container.dropdown = dropdown;
+    container.expandButton = expandButton;
     container.selectedText = selectedText;
     container.options = options;
 
@@ -1866,14 +2131,53 @@ local function CreateDropdown(parent, label, options, width)
     return container;
 end
 
+-- Grey out a checkbox, color swatch or dropdown and stop it taking clicks
+local function SetWidgetEnabled(widget, enabled)
+    enabled = enabled and true or false;
+    widget:SetAlpha(enabled and 1 or 0.5);
+    for _, part in ipairs({ "checkbox", "swatch", "dropdown", "expandButton" }) do
+        local child = rawget(widget, part);
+        if type(child) == "table" then child:EnableMouse(enabled); end
+    end
+end
+
+-- Hover tooltip for a widget's clickable part
+local function AddTooltip(target, text)
+    target.tooltipText = text;
+    target:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
+        GameTooltip:SetText(self.tooltipText, nil, nil, nil, nil, true);
+        GameTooltip:Show();
+    end);
+    target:SetScript("OnLeave", function()
+        GameTooltip:Hide();
+    end);
+end
+
+-- Color swatch for one kind of line, stored in db[key]; while its picker is
+-- open the live preview shows only that kind
+local function CreateKindColorSwatch(parent, label, key, kind, tooltip)
+    local swatch = CreateColorSwatch(parent, label, 200);
+    swatch:SetColor(db[key].r, db[key].g, db[key].b);
+    swatch.OnColorChanged = function(self, r, g, b)
+        db[key].r, db[key].g, db[key].b = r, g, b;
+    end;
+    swatch.OnPickerOpened = function() colorPickerKind = kind; end;
+    swatch.OnPickerClosed = function() colorPickerKind = nil; end;
+    AddTooltip(swatch.swatch, tooltip);
+    return swatch;
+end
+
 -- Create the main options frame
 local function CreateOptionsFrame()
     if OptionsFrame then return OptionsFrame; end
 
     -- Main frame
     local frame = CreateFrame("Frame", "ScrollingLootOptionsFrame", UIParent, "BackdropTemplate");
-    frame:SetSize(500, 590);
-    frame:SetPoint("CENTER");
+    -- Three columns. The right edge stays where the old two-column window's was
+    -- (250 right of center), so the default feed positions stay in view.
+    frame:SetSize(720, 590);
+    frame:SetPoint("CENTER", -110, 0);
     frame:SetBackdrop(FrameBackdrop);
     frame:SetBackdropColor(0, 0, 0, 1);
     frame:SetMovable(true);
@@ -1959,86 +2263,6 @@ local function CreateOptionsFrame()
     bgCheckbox.OnValueChanged = function(self, value)
         db.showBackground = value;
     end;
-    yOffset = yOffset - 30;
-
-    -- Show money checkbox
-    local moneyCheckbox = CreateCheckbox(leftCol, "Show Money Pickups", 200);
-    moneyCheckbox:SetPoint("TOPLEFT", 0, yOffset);
-    moneyCheckbox:SetValue(db.showMoney);
-    moneyCheckbox.OnValueChanged = function(self, value)
-        db.showMoney = value;
-    end;
-    moneyCheckbox.checkbox.tooltipText = "Display gold, silver, and copper pickups as scrolling notifications.";
-    moneyCheckbox.checkbox:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
-        GameTooltip:SetText(self.tooltipText, nil, nil, nil, nil, true);
-        GameTooltip:Show();
-    end);
-    moneyCheckbox.checkbox:SetScript("OnLeave", function()
-        GameTooltip:Hide();
-    end);
-    yOffset = yOffset - 30;
-
-    -- Forward declare honorColorSwatch so checkbox can reference it
-    local honorColorSwatch;
-
-    -- Show honor checkbox
-    local honorCheckbox = CreateCheckbox(leftCol, "Show Honor Points", 200);
-    honorCheckbox:SetPoint("TOPLEFT", 0, yOffset);
-    honorCheckbox:SetValue(db.showHonor);
-    honorCheckbox.OnValueChanged = function(self, value)
-        db.showHonor = value;
-        -- Grey out honor color swatch when disabled
-        if honorColorSwatch then
-            if value then
-                honorColorSwatch:SetAlpha(1);
-                honorColorSwatch.swatch:EnableMouse(true);
-            else
-                honorColorSwatch:SetAlpha(0.5);
-                honorColorSwatch.swatch:EnableMouse(false);
-            end
-        end
-    end;
-    honorCheckbox.checkbox.tooltipText = "Display honor point gains as scrolling notifications.";
-    honorCheckbox.checkbox:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
-        GameTooltip:SetText(self.tooltipText, nil, nil, nil, nil, true);
-        GameTooltip:Show();
-    end);
-    honorCheckbox.checkbox:SetScript("OnLeave", function()
-        GameTooltip:Hide();
-    end);
-    yOffset = yOffset - 30;
-
-    -- Honor color swatch
-    honorColorSwatch = CreateColorSwatch(leftCol, "Honor Text Color", 200);
-    honorColorSwatch:SetPoint("TOPLEFT", 20, yOffset);  -- Indented to show it's related to honor
-    honorColorSwatch:SetColor(db.honorColor.r, db.honorColor.g, db.honorColor.b);
-    honorColorSwatch.OnColorChanged = function(self, r, g, b)
-        db.honorColor.r = r;
-        db.honorColor.g = g;
-        db.honorColor.b = b;
-    end;
-    honorColorSwatch.OnPickerOpened = function(self)
-        honorColorPickerActive = true;
-    end;
-    honorColorSwatch.OnPickerClosed = function(self)
-        honorColorPickerActive = false;
-    end;
-    honorColorSwatch.swatch.tooltipText = "Click to choose the color for honor point notifications.";
-    honorColorSwatch.swatch:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
-        GameTooltip:SetText(self.tooltipText, nil, nil, nil, nil, true);
-        GameTooltip:Show();
-    end);
-    honorColorSwatch.swatch:SetScript("OnLeave", function()
-        GameTooltip:Hide();
-    end);
-    -- Set initial greyed-out state based on showHonor
-    if not db.showHonor then
-        honorColorSwatch:SetAlpha(0.5);
-        honorColorSwatch.swatch:EnableMouse(false);
-    end
     yOffset = yOffset - 30;
 
     -- Fast loot checkbox
@@ -2213,6 +2437,7 @@ local function CreateOptionsFrame()
     -- Forward declare sliders so staticModeCheckbox can reference them
     local fadeSlider;
     local distSlider;
+    local growDropdown;
 
     -- Static mode checkbox
     local staticModeCheckbox = CreateCheckbox(rightCol, "Static Mode (no scrolling)", 200);
@@ -2236,6 +2461,8 @@ local function CreateOptionsFrame()
                 distSlider.labelText:SetAlpha(1);
             end
         end
+        -- Growth direction applies to static mode only
+        if growDropdown then SetWidgetEnabled(growDropdown, value); end
         -- Update preview area size/position for the new mode
         UpdatePreviewAreaPosition();
     end;
@@ -2249,6 +2476,22 @@ local function CreateOptionsFrame()
         GameTooltip:Hide();
     end);
     yOffset = yOffset - 30;
+
+    -- Growth direction (static mode)
+    local growOptions = {
+        { value = "down", text = "Down (new lines below)" },
+        { value = "up", text = "Up (new lines above)" },
+    };
+    growDropdown = CreateDropdown(rightCol, "Static Growth Direction", growOptions, 200);
+    growDropdown:SetPoint("TOPLEFT", 0, yOffset);
+    growDropdown:SetValue(db.growDirection == "up" and "up" or "down");
+    growDropdown.OnValueChanged = function(self, value)
+        db.growDirection = value;
+        UpdatePreviewAreaPosition();
+    end;
+    AddTooltip(growDropdown.dropdown, "Static mode only.\nDown: new lines appear below older ones.\nUp: new lines appear above older ones, so the feed grows upward from its position.");
+    SetWidgetEnabled(growDropdown, db.staticMode);
+    yOffset = yOffset - 55;
 
     -- Scroll speed slider (renamed label based on mode would be nice but keeping simple)
     local speedSlider = CreateSlider(rightCol, "Display Duration (seconds)", 1, 10, 0.5, 200);
@@ -2314,6 +2557,116 @@ local function CreateOptionsFrame()
         GameTooltip:Hide();
     end);
 
+    -- Third column - kinds of notification, each with its own color
+    local typesCol = CreateFrame("Frame", nil, content);
+    typesCol:SetPoint("TOPLEFT", 480, 0);
+    typesCol:SetSize(220, 350);
+
+    local typesLabel = typesCol:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge");
+    typesLabel:SetPoint("TOPLEFT");
+    typesLabel:SetText("Categories");
+    typesLabel:SetTextColor(1, 0.82, 0);
+
+    yOffset = -25;
+
+    -- Sub-options (indented) follow their category's checkbox
+    local moneyColorSwatch, coinIconsCheckbox, honorColorSwatch, skillColorSwatch, questColorSwatch;
+    local function SyncCategoryStates()
+        SetWidgetEnabled(moneyColorSwatch, db.showMoney);
+        SetWidgetEnabled(coinIconsCheckbox, db.showMoney);
+        SetWidgetEnabled(honorColorSwatch, db.showHonor);
+        SetWidgetEnabled(skillColorSwatch, db.showSkillUps);
+        SetWidgetEnabled(questColorSwatch, db.showQuestItems);
+    end
+
+    -- Money
+    local moneyCheckbox = CreateCheckbox(typesCol, "Show Money Pickups", 200);
+    moneyCheckbox:SetPoint("TOPLEFT", 0, yOffset);
+    moneyCheckbox:SetValue(db.showMoney);
+    moneyCheckbox.OnValueChanged = function(self, value)
+        db.showMoney = value and true or false;
+        SyncCategoryStates();
+    end;
+    AddTooltip(moneyCheckbox.checkbox, "Display gold, silver, and copper pickups as scrolling notifications.");
+    yOffset = yOffset - 30;
+
+    moneyColorSwatch = CreateKindColorSwatch(typesCol, "Money Text Color", "moneyColor", "money",
+        "Click to choose the color for money pickups.");
+    moneyColorSwatch:SetPoint("TOPLEFT", 20, yOffset);
+    yOffset = yOffset - 30;
+
+    coinIconsCheckbox = CreateCheckbox(typesCol, "Coin Icons", 180);
+    coinIconsCheckbox:SetPoint("TOPLEFT", 20, yOffset);
+    coinIconsCheckbox:SetValue(db.coinIcons);
+    coinIconsCheckbox.OnValueChanged = function(self, value)
+        db.coinIcons = value and true or false;
+    end;
+    AddTooltip(coinIconsCheckbox.checkbox, "Show money amounts with gold, silver and copper coin icons instead of g, s and c.");
+    yOffset = yOffset - 30;
+
+    -- Honor
+    local honorCheckbox = CreateCheckbox(typesCol, "Show Honor Points", 200);
+    honorCheckbox:SetPoint("TOPLEFT", 0, yOffset);
+    honorCheckbox:SetValue(db.showHonor);
+    honorCheckbox.OnValueChanged = function(self, value)
+        db.showHonor = value and true or false;
+        SyncCategoryStates();
+    end;
+    AddTooltip(honorCheckbox.checkbox, "Display honor point gains as scrolling notifications.");
+    yOffset = yOffset - 30;
+
+    honorColorSwatch = CreateKindColorSwatch(typesCol, "Honor Text Color", "honorColor", "honor",
+        "Click to choose the color for honor point notifications.");
+    honorColorSwatch:SetPoint("TOPLEFT", 20, yOffset);
+    yOffset = yOffset - 30;
+
+    -- Skill-ups
+    local skillCheckbox = CreateCheckbox(typesCol, "Show Skill Ups", 200);
+    skillCheckbox:SetPoint("TOPLEFT", 0, yOffset);
+    skillCheckbox:SetValue(db.showSkillUps);
+    skillCheckbox.OnValueChanged = function(self, value)
+        db.showSkillUps = value and true or false;
+        ResetSkillTracking();
+        SyncCategoryStates();
+    end;
+    AddTooltip(skillCheckbox.checkbox, "Show skill increases, such as Mining 189 or Swords 218. More increases of the same skill update its line.");
+    yOffset = yOffset - 30;
+
+    skillColorSwatch = CreateKindColorSwatch(typesCol, "Skill Up Text Color", "skillColor", "skill",
+        "Click to choose the color for skill increases.");
+    skillColorSwatch:SetPoint("TOPLEFT", 20, yOffset);
+    yOffset = yOffset - 30;
+
+    -- Quest items
+    local questCheckbox = CreateCheckbox(typesCol, "Show Quest Items", 200);
+    questCheckbox:SetPoint("TOPLEFT", 0, yOffset);
+    questCheckbox:SetValue(db.showQuestItems);
+    questCheckbox.OnValueChanged = function(self, value)
+        db.showQuestItems = value and true or false;
+        SyncCategoryStates();
+    end;
+    AddTooltip(questCheckbox.checkbox, "Always show quest items in their own color, whatever the minimum quality.\nUnchecked, quest items are not shown.");
+    yOffset = yOffset - 30;
+
+    questColorSwatch = CreateKindColorSwatch(typesCol, "Quest Item Text Color", "questItemColor", "quest",
+        "Click to choose the color for quest items.");
+    questColorSwatch:SetPoint("TOPLEFT", 20, yOffset);
+    yOffset = yOffset - 30;
+
+    SyncCategoryStates();
+
+    -- New appearance mark (Forever, which has an appearance collection)
+    local newLookCheckbox;
+    if Compat.IsNewAppearance then
+        newLookCheckbox = CreateCheckbox(typesCol, "Mark New Appearances", 200);
+        newLookCheckbox:SetPoint("TOPLEFT", 0, yOffset);
+        newLookCheckbox:SetValue(db.showNewAppearances);
+        newLookCheckbox.OnValueChanged = function(self, value)
+            db.showNewAppearances = value and true or false;
+        end;
+        AddTooltip(newLookCheckbox.checkbox, "Adds the transmog icon to looted gear whose appearance this character can collect and has not collected yet.");
+    end
+
     -- Bottom buttons
     local closeButton = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate");
     closeButton:SetSize(100, 22);
@@ -2327,55 +2680,59 @@ local function CreateOptionsFrame()
     resetBtn:SetSize(100, 22);
     resetBtn:SetPoint("BOTTOMLEFT", 20, 15);
     resetBtn:SetText("Reset Defaults");
-    resetBtn:SetScript("OnClick", function()
-        -- Reset all settings (deep copy for tables like honorColor)
-        for key, value in pairs(DEFAULT_SETTINGS) do
-            if type(value) == "table" then
-                db[key] = {};
-                for k, v in pairs(value) do
-                    db[key][k] = v;
-                end
-            else
-                db[key] = value;
-            end
-        end
-        -- Update all widgets
+    -- Show the current settings in every widget (after a reset)
+    local function SyncWidgets()
         enabledCheckbox:SetValue(db.enabled);
         quantityCheckbox:SetValue(db.showQuantity);
         bgCheckbox:SetValue(db.showBackground);
         moneyCheckbox:SetValue(db.showMoney);
+        moneyColorSwatch:SetColor(db.moneyColor.r, db.moneyColor.g, db.moneyColor.b);
+        coinIconsCheckbox:SetValue(db.coinIcons);
         honorCheckbox:SetValue(db.showHonor);
         honorColorSwatch:SetColor(db.honorColor.r, db.honorColor.g, db.honorColor.b);
-        -- Enable honor color swatch since showHonor defaults to true
-        honorColorSwatch:SetAlpha(1);
-        honorColorSwatch.swatch:EnableMouse(true);
+        skillCheckbox:SetValue(db.showSkillUps);
+        skillColorSwatch:SetColor(db.skillColor.r, db.skillColor.g, db.skillColor.b);
+        questCheckbox:SetValue(db.showQuestItems);
+        questColorSwatch:SetColor(db.questItemColor.r, db.questItemColor.g, db.questItemColor.b);
+        SyncCategoryStates();
         fastLootCheckbox:SetValue(db.fastLoot);
+        if newLookCheckbox then newLookCheckbox:SetValue(db.showNewAppearances); end
         bgOpacitySlider:SetValue(db.backgroundOpacity * 100);
         glowCheckbox:SetValue(db.glowEnabled);
         glowQualityDropdown:SetValue(db.glowMinQuality);
-        -- Grey out glow quality since glowEnabled defaults to false
-        glowQualityDropdown:SetAlpha(0.5);
-        glowQualityDropdown.dropdown:EnableMouse(false);
+        glowQualityDropdown:SetAlpha(db.glowEnabled and 1 or 0.5);
+        glowQualityDropdown.dropdown:EnableMouse(db.glowEnabled and true or false);
         qualityDropdown:SetValue(db.minQuality);
         maxMsgSlider:SetValue(db.maxMessages);
         iconSlider:SetValue(db.iconSize);
         fontSlider:SetValue(db.fontSize);
+        alignDropdown:SetValue(db.textAlign);
         staticModeCheckbox:SetValue(db.staticMode);
+        growDropdown:SetValue(db.growDirection == "up" and "up" or "down");
+        SetWidgetEnabled(growDropdown, db.staticMode);
         speedSlider:SetValue(db.scrollSpeed);
         fadeSlider:SetValue(db.fadeStartTime);
         distSlider:SetValue(db.scrollDistance);
-        -- Re-enable distSlider since staticMode defaults to false
-        distSlider.slider:SetAlpha(1);
-        distSlider.slider:EnableMouse(true);
-        distSlider.editBox:SetAlpha(1);
-        distSlider.editBox:EnableMouse(true);
-        distSlider.labelText:SetAlpha(1);
+        -- Scroll Distance is greyed in static mode (Forever's default)
+        local distAlpha = db.staticMode and 0.5 or 1;
+        distSlider.slider:SetAlpha(distAlpha);
+        distSlider.slider:EnableMouse(not db.staticMode);
+        distSlider.editBox:SetAlpha(distAlpha);
+        distSlider.editBox:EnableMouse(not db.staticMode);
+        distSlider.labelText:SetAlpha(distAlpha);
         hoverCheckbox:SetValue(db.hoverTooltips);
         ApplyHoverSetting();
+        ResetSkillTracking();
         -- Update preview area positions
         UpdatePreviewAreaPosition();
         UpdateBoPPreviewAreaPosition();
         UpdateBoPFramePosition();
+    end
+    frame.SyncWidgets = SyncWidgets;
+
+    resetBtn:SetScript("OnClick", function()
+        ResetSettings();
+        SyncWidgets();
         print("|cff00ff00ScrollingLoot|r settings reset to defaults.");
     end);
 
@@ -2452,7 +2809,7 @@ end
 -- Event handler
 local function OnEvent(self, event, ...)
     if Compat.Accessible and (event == "CHAT_MSG_LOOT" or event == "CHAT_MSG_MONEY"
-        or event == "CHAT_MSG_COMBAT_HONOR_GAIN") then
+        or event == "CHAT_MSG_COMBAT_HONOR_GAIN" or event == "CHAT_MSG_SKILL") then
         local message = ...;
         if not Compat.Accessible(message) then return; end
     end
@@ -2508,6 +2865,18 @@ local function OnEvent(self, event, ...)
             end
         end
 
+    elseif event == "CHAT_MSG_SKILL" then
+        -- "Your skill in Mining has increased to 189."
+        if db.showSkillUps then
+            OnSkillUpChat((...));
+        end
+
+    elseif event == "SKILL_LINES_CHANGED" then
+        -- A skill's rank rose (also covers chat that Forever hides)
+        if db.showSkillUps then
+            ScanSkillLines(true);
+        end
+
     elseif event == "ADDON_LOADED" then
         local loadedAddon = ...;
         if loadedAddon == addonName then
@@ -2526,30 +2895,20 @@ local function OnEvent(self, event, ...)
                 ScrollingLootDB.anchorPoint = nil; -- Remove deprecated setting
             end
 
-            -- Copy defaults for any missing values
+            -- Copy defaults for any missing values; a color table missing
+            -- (or missing a field) gets the default for what is missing
             for key, value in pairs(DEFAULT_SETTINGS) do
-                if ScrollingLootDB[key] == nil then
-                    if type(value) == "table" then
+                if type(value) == "table" then
+                    if type(ScrollingLootDB[key]) ~= "table" then
                         ScrollingLootDB[key] = {};
-                        for k, v in pairs(value) do
+                    end
+                    for k, v in pairs(value) do
+                        if ScrollingLootDB[key][k] == nil then
                             ScrollingLootDB[key][k] = v;
                         end
-                    else
-                        ScrollingLootDB[key] = value;
                     end
-                end
-            end
-
-            -- Ensure honorColor has all required fields (for existing saves)
-            if ScrollingLootDB.honorColor then
-                if ScrollingLootDB.honorColor.r == nil then
-                    ScrollingLootDB.honorColor.r = DEFAULT_SETTINGS.honorColor.r;
-                end
-                if ScrollingLootDB.honorColor.g == nil then
-                    ScrollingLootDB.honorColor.g = DEFAULT_SETTINGS.honorColor.g;
-                end
-                if ScrollingLootDB.honorColor.b == nil then
-                    ScrollingLootDB.honorColor.b = DEFAULT_SETTINGS.honorColor.b;
+                elseif ScrollingLootDB[key] == nil then
+                    ScrollingLootDB[key] = value;
                 end
             end
 
@@ -2574,6 +2933,8 @@ local function OnEvent(self, event, ...)
         end
         -- Initialize money tracker for accurate delta calculation
         previousMoney = GetMoney();
+        -- Skill ranks to compare against, when skill-ups are shown
+        ResetSkillTracking();
     end
 end
 
@@ -2599,6 +2960,17 @@ local function SlashCommandHandler(msg)
         AddLootMessage("[Test Epic Item]", "Interface\\Icons\\INV_Misc_Gem_01", 4, 1);
         AddLootMessage("[Test Rare Item]", "Interface\\Icons\\INV_Misc_Gem_02", 3, 5);
         AddLootMessage("[Test Uncommon Item]", "Interface\\Icons\\INV_Misc_Gem_03", 2, 1);
+        if Compat.IsNewAppearance then
+            AddLootMessageInternal("[Test New Appearance]", "Interface\\Icons\\INV_Helmet_01", 2, 1, false, nil, true);
+        end
+        AddLootMessageInternal("[Test Quest Item]", "Interface\\Icons\\INV_Misc_Note_01", 1, 1, false,
+            nil, nil, true);
+
+    elseif msg == "testskill" then
+        -- Shown even with skill-ups turned off, so the look can be checked
+        AddSkillMessage("Swords", 218, 43, true);
+        AddSkillMessage("Mining", 189, 186, true);
+        AddSkillMessage("Skinning", 228, 393, true);
 
     elseif msg == "testmoney" then
         AddMoneyMessage(12345, true);   -- 1g 23s 45c
@@ -2611,8 +2983,12 @@ local function SlashCommandHandler(msg)
         AddHonorMessage(100, true);
 
     elseif msg == "reset" then
-        for key, value in pairs(DEFAULT_SETTINGS) do
-            db[key] = value;
+        ResetSettings();
+        if OptionsFrame then
+            OptionsFrame.SyncWidgets();
+        else
+            ApplyHoverSetting();
+            ResetSkillTracking();
         end
         print("|cff00ff00ScrollingLoot|r settings reset to defaults.");
 
@@ -2622,6 +2998,7 @@ local function SlashCommandHandler(msg)
         print("  |cff00ffff/sloot test|r - Show test loot messages");
         print("  |cff00ffff/sloot testmoney|r - Show test money messages");
         print("  |cff00ffff/sloot testhonor|r - Show test honor messages");
+        print("  |cff00ffff/sloot testskill|r - Show test skill-up messages");
         print("  |cff00ffff/sloot on/off|r - Enable/disable addon");
         print("  |cff00ffff/sloot reset|r - Reset to defaults");
 
@@ -2642,6 +3019,8 @@ ScrollingLoot:RegisterEvent("CHAT_MSG_LOOT");
 ScrollingLoot:RegisterEvent("CHAT_MSG_MONEY");
 ScrollingLoot:RegisterEvent("PLAYER_MONEY");
 ScrollingLoot:RegisterEvent("CHAT_MSG_COMBAT_HONOR_GAIN");
+ScrollingLoot:RegisterEvent("CHAT_MSG_SKILL");
+ScrollingLoot:RegisterEvent("SKILL_LINES_CHANGED");
 ScrollingLoot:RegisterEvent("ADDON_LOADED");
 ScrollingLoot:RegisterEvent("PLAYER_LOGIN");
 
