@@ -12,7 +12,7 @@ TBC Classic Anniversary is no longer supported. Version 1.2.2 is the last releas
 - Forever's own loot toasts are unchanged. If they overlap with the feed, turn off the game's Show Item Toasts setting.
 - The game's Options > AddOns > Scrolling Loot entry has a button that opens the options window.
 
-![Options - Drag Frame](https://github.com/clearcmos/ScrollingLoot/blob/main/assets/image1.png?raw=true)
+![Options window](https://github.com/clearcmos/ScrollingLoot/blob/main/assets/options.png?raw=true)
 
 ---
 
